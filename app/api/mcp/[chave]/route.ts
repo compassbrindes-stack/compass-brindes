@@ -1,3 +1,4 @@
+import { dadosEtiquetaNf } from "@/lib/etiquetas";
 import { alterarCampanha, criarCampanha, listarCampanhas, statusCampanha, testeCampanha, tickCampanhas } from "@/lib/campanha";
 import { consultarCnpj } from "@/lib/cnpj";
 import { NextResponse } from "next/server";
@@ -93,6 +94,12 @@ const FERRAMENTAS = [
       required: ["numero"],
     },
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+  },
+  {
+    name: "dados_nf",
+    description: "Dados de uma NF de saída para etiqueta e frete, lidos do XML da nota (o que vale na NF): destinatário, endereço, transportadora, quantidade de volumes (qVol) e peso bruto. Informe o número da NF (ex.: 321).",
+    inputSchema: { type: "object", properties: { numero: { type: "string", description: "Número da NF." } }, required: ["numero"] },
+    annotations: { readOnlyHint: true, openWorldHint: false },
   },
   {
     name: "gasto_claude",
@@ -413,6 +420,9 @@ export async function POST(request: Request, { params }: { params: { chave: stri
         else if (ac === "teste") dados = { envios: await testeCampanha(String(a.id || ""), Array.isArray(a.numeros) ? a.numeros.map(String) : [], a.cidade ? String(a.cidade) : "Teste", Boolean(a.cliente)) };
         else if (ac === "tick") dados = await tickCampanhas();
         else throw new Error("ação inválida");
+      }
+      else if (nome === "dados_nf") {
+        dados = await dadosEtiquetaNf(String(a.numero || ""));
       }
       else if (nome === "gasto_claude") {
         dados = await gastoClaude(a.desde ? String(a.desde) : undefined);
