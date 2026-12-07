@@ -178,7 +178,7 @@ async function proximo(): Promise<void> {
 
 
 // frases do robô (o resto, em texto livre, é uma pessoa)
-const ROBO = /boas-vindas|selecione|escolha uma op|protocolo|aguarde enquanto|transfiro|hor[aá]rio de atendimento|atendimento (encerrado|finalizado)|pesquisa de satisfa|como voc[eê] avalia|deseja continuar|agradecemos seu contato|localizei seu cadastro|chat iniciado/i;
+const ROBO = /em poucas palavras|conte mais detalhes|experi[eê]ncia conosco|digite\s*[“"']?encerrar|n[aã]o foi poss[ií]vel registrar|boas-vindas|selecione|escolha uma op|protocolo|aguarde enquanto|transfiro|hor[aá]rio de atendimento|atendimento (encerrado|finalizado)|pesquisa de satisfa|como voc[eê] avalia|deseja continuar|agradecemos seu contato|localizei seu cadastro|chat iniciado/i;
 
 /** Manda a cotação do fluxo e as outras da fila, numa conversa só, para a atendente. */
 async function enviarCotacoes(fl: Fluxo, atendente: string): Promise<void> {
