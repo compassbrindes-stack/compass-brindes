@@ -14,6 +14,7 @@ const CNPJ = "26123176000124";
 const LOCAL = "IRAI";
 const OPCAO = "Cotações";
 const FLUXO = "compass:sm:fluxo";
+const PESQ = "compass:sm:pesquisa"; // pesquisa de satisfação em andamento
 const FILA = "compass:sm:fila";
 const LOTE = "compass:sm:lote"; // cotações separadas pela Compass para mandar juntas numa conversa só
 const LIMITE_ROBO_MS = 15 * 60 * 1000; // sem resposta do robô em 15 min → erro
@@ -134,6 +135,7 @@ async function todasRespondidas(fl: Fluxo): Promise<boolean> {
 }
 
 async function proximo(): Promise<void> {
+  if (await redis<string | null>(["GET", PESQ])) return; // pesquisa de satisfação em andamento: não manda "Oi" no meio dela
   const atual = await redisGetJSON<Fluxo>(FLUXO);
   if (atual) {
     if (atual.pausado) { if (Date.now() - atual.ultimo < 20 * 3600 * 1000) return; }
@@ -235,7 +237,6 @@ const salvarFluxo = (fl: Fluxo) => redis(["SET", FLUXO, JSON.stringify({ ...fl, 
 /** Chamado pelo webhook para cada mensagem recebida da São Miguel. */
 export async function mensagemSaoMiguel(msg: any) {
   const fl = await redisGetJSON<Fluxo>(FLUXO);
-  if (!fl) return;
   const tipo = String(msg.messageType || "");
   const c = typeof msg.content === "object" && msg.content ? msg.content : {};
   const texto = String(msg.text || c.text || c.contentText || c.description || "");
@@ -245,6 +246,20 @@ export async function mensagemSaoMiguel(msg: any) {
   // 07/12: o robô da São Miguel passou a mandar a localização (IRAI / Buscar Cidade / Buscar CEP) como BOTÕES, não mais como lista;
   // o fluxo parava no passo "cnpj". Agora cada passo aceita a opção vinda em botão ou em lista.
   const opcoes = [...linhas, ...botoes];
+
+  // 07/12: pesquisa de satisfação depois que a atendente encerra. Antes o sistema mandava "Oi" para a próxima cotação
+  // no meio da pesquisa, o robô respondia "Não foi possível registrar essa resposta" e tudo travava.
+  // Agora responde nota máxima (5) nas perguntas, "Encerrar" no comentário, e só depois da despedida segue para a próxima.
+  const nota5 = opcoes.find((o) => /^\s*5\s*-/.test(o));
+  if (nota5 && /avalia|como foi utilizar|canal de atendimento/i.test(texto)) { await redis(["SET", PESQ, "1", "EX", 1800]); await mandar(nota5); return; }
+  if (/em poucas palavras|digite\s*[“"']?encerrar/i.test(texto)) { await redis(["SET", PESQ, "1", "EX", 1800]); await mandar("Encerrar"); return; }
+  if (/agradecemos seu contato|enviar um [“"']?oi/i.test(texto) && (await redis<string | null>(["GET", PESQ]))) {
+    await redis(["DEL", PESQ]);
+    if (fl && ["oi", "cnpj"].includes(fl.passo)) { await mandar("Oi"); return salvarFluxo({ ...fl, passo: "oi" }); }
+    if (!fl) return proximo();
+    return;
+  }
+  if (!fl) return;
 
   // robô
   if (opcoes.length && tem(opcoes, CNPJ) && ["oi", "cnpj"].includes(fl.passo)) { await mandar(CNPJ); return salvarFluxo({ ...fl, passo: "cnpj" }); }
@@ -279,6 +294,8 @@ export async function mensagemSaoMiguel(msg: any) {
   if (/atendimento (encerrado|finalizado)/i.test(texto)) {
     if (fl.passo !== "enviado") await marcar(fl.formId, { auto: { status: "erro", em: new Date().toISOString(), obs: "atendimento encerrado antes do envio" } });
     await redis(["DEL", FLUXO]);
+    // vem pesquisa de satisfação: espera terminar (a próxima cotação sai depois da despedida do robô)
+    if (/pesquisa de satisfa/i.test(texto)) { await redis(["SET", PESQ, "1", "EX", 1800]); return; }
     return proximo();
   }
   if (fl.passo !== "enviado" && !/selecione uma das op/i.test(texto)) return salvarFluxo(fl);
