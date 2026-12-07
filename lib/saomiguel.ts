@@ -242,9 +242,12 @@ export async function mensagemSaoMiguel(msg: any) {
   const botoes: string[] = (c.buttons || []).map((b: any) => String(b?.buttonText?.displayText || b?.buttonID || ""));
   const linhas: string[] = (c.sections || []).flatMap((s: any) => (s.rows || []).map((r: any) => String(r.title || "")));
   const tem = (lista: string[], alvo: string) => lista.find((x) => x.trim().toLowerCase() === alvo.toLowerCase());
+  // 07/12: o robô da São Miguel passou a mandar a localização (IRAI / Buscar Cidade / Buscar CEP) como BOTÕES, não mais como lista;
+  // o fluxo parava no passo "cnpj". Agora cada passo aceita a opção vinda em botão ou em lista.
+  const opcoes = [...linhas, ...botoes];
 
   // robô
-  if (botoes.length && tem(botoes, CNPJ) && ["oi", "cnpj"].includes(fl.passo)) { await mandar(CNPJ); return salvarFluxo({ ...fl, passo: "cnpj" }); }
+  if (opcoes.length && tem(opcoes, CNPJ) && ["oi", "cnpj"].includes(fl.passo)) { await mandar(CNPJ); return salvarFluxo({ ...fl, passo: "cnpj" }); }
   if (/hor[aá]rio de atendimento [eé] de/i.test(texto)) {
     // a São Miguel está fora do horário: espera reabrir (eles mesmos retomam a conversa)
     await marcar(fl.formId, { auto: { status: "aguardando_horario", em: new Date().toISOString(), obs: "São Miguel fora do horário; retoma quando abrirem" } });
@@ -258,8 +261,8 @@ export async function mensagemSaoMiguel(msg: any) {
     await marcar(fl.formId, { auto: { status: "erro", em: new Date().toISOString(), obs: "robô perguntou sobre atendimento anterior: " + botoes.join(" / ") } });
     await redis(["DEL", FLUXO]); return proximo();
   }
-  if (linhas.length && tem(linhas, LOCAL)) { await mandar(tem(linhas, LOCAL)!); return salvarFluxo({ ...fl, passo: "local" }); }
-  if (linhas.length && tem(linhas, OPCAO)) { await mandar(tem(linhas, OPCAO)!); return salvarFluxo({ ...fl, passo: "opcao" }); }
+  if (opcoes.length && tem(opcoes, LOCAL)) { await mandar(tem(opcoes, LOCAL)!); return salvarFluxo({ ...fl, passo: "local" }); }
+  if (opcoes.length && tem(opcoes, OPCAO)) { await mandar(tem(opcoes, OPCAO)!); return salvarFluxo({ ...fl, passo: "opcao" }); }
   const prot = /protocolo[^0-9]*(\d{8,})/i.exec(texto);
   if (prot) { return salvarFluxo({ ...fl, protocolo: prot[1], passo: fl.passo === "enviado" ? "enviado" : "atendente" }); }
   const chat = /Chat iniciado com (.+?) em /i.exec(texto);
