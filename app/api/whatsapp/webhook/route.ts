@@ -117,7 +117,7 @@ export async function POST(request: Request) {
         // contato salvo na agenda do celular da Compass (nome do contato) = já conhecido: o agente não atende no modo "novos"
         const salvo = Boolean(String(body.chat?.wa_contactName || "").trim());
         await redis(["SET", "compass:agente:ultchat", JSON.stringify({ num, chat: body.chat || null, senderName: msg.senderName || "" }).slice(0, 3000), "EX", 86400]).catch(() => {});
-        const r = await mensagemAgente({ num, nome: msg.senderName || body.chat?.wa_contactName || body.chat?.name || "", texto: msg.text || c0.text || c0.caption || "", id: msg.messageid || msg.id || "", salvo }).catch((e) => ({ acao: "erro", erro: String(e?.message || e).slice(0, 300) }));
+        const r = await mensagemAgente({ num, nome: msg.senderName || body.chat?.wa_contactName || body.chat?.name || "", texto: msg.text || c0.text || c0.caption || "", id: msg.messageid || msg.id || "", salvo, quando: Number(msg.messageTimestamp) || Date.now() }).catch((e) => ({ acao: "erro", erro: String(e?.message || e).slice(0, 300) }));
         if ((r as any).acao === "erro") await redis(["LPUSH", "compass:agente:erros", JSON.stringify({ em: new Date().toISOString(), num, ...(r as any) })]).then(() => redis(["LTRIM", "compass:agente:erros", 0, 49])).catch(() => {});
         return NextResponse.json({ ok: true, registrado: "conversa", agente: (r as any).acao });
       }

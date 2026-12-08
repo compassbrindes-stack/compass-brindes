@@ -472,7 +472,7 @@ async function elegivel(cfg: AgenteCfg, num: string): Promise<boolean> {
 /** Tira a assinatura "*Nome:*" que o WhatsApp Business da equipe coloca na primeira linha. */
 const semAssinatura = (t: string) => String(t || "").replace(/^\s*\*[^*\n]{1,40}:\*\s*\n/, "").trim();
 
-export async function mensagemAgente(o: { num: string; nome: string; texto: string; id: string; salvo?: boolean }) {
+export async function mensagemAgente(o: { num: string; nome: string; texto: string; id: string; salvo?: boolean; quando?: number }) {
   const num = so(o.num);
   if (!num) return { acao: "sem-numero" };
   // mensagem repetida do webhook
@@ -518,7 +518,11 @@ export async function mensagemAgente(o: { num: string; nome: string; texto: stri
       return { acao: "fora", motivo: "contato salvo no WhatsApp" };
     }
     if (!(await elegivel(cfg, num))) return { acao: "fora" };
-    e = { num, status: "ativo", inicio: new Date().toISOString(), atualizadoEm: new Date().toISOString(), turnos: 0, dados: {} };
+    // 03/12: o início da conversa é a hora da mensagem do cliente, não a hora em que o webhook chegou.
+    // Mensagem que o WhatsApp só conseguiu abrir depois ("[Undecryptable]") chega ao webhook minutos mais tarde;
+    // com o início = agora, a mensagem ficava fora da janela do histórico e o cliente ficava sem resposta.
+    const quando = o.quando && o.quando < Date.now() && Date.now() - o.quando < DIA * 1000 ? o.quando : Date.now();
+    e = { num, status: "ativo", inicio: new Date(quando).toISOString(), atualizadoEm: new Date().toISOString(), turnos: 0, dados: {} };
     if (SAUDACAO_ANUNCIO.test(o.texto)) e.dados.observacoes = "veio de anúncio";
     await gravarEstado(e);
   }
@@ -539,9 +543,10 @@ export async function mensagemAgente(o: { num: string; nome: string; texto: stri
 
     // só a conversa desde que o agente começou (nos testes, depois de "#reiniciar", não mistura a conversa antiga)
     const desde = (Date.parse(e.inicio) || 0) - 2 * 60 * 1000;
-    const msgs = ((await historico(num, 40, 0)) as any[]).filter((m) => (Date.parse(m.em) || 0) >= desde && !/^#?reiniciar$/i.test(semAssinatura(String(m.texto || ""))));
+    // a mensagem que disparou esta resposta entra sempre, mesmo que tenha chegado atrasada
+    const msgs = ((await historico(num, 40, 0)) as any[]).filter((m) => ((Date.parse(m.em) || 0) >= desde || (o.id && m.id === o.id && !/^error$/i.test(m.tipo || ""))) && !/^#?reiniciar$/i.test(semAssinatura(String(m.texto || ""))));
     const turnos = montarTurnos(msgs);
-    if (!turnos.length) return { acao: "sem-mensagem" };
+    if (!turnos.length) return { acao: "erro", erro: "sem mensagem do cliente no histórico (conversa sem resposta)" };
     const refs = textoRefs(msgs.filter((m: any) => m.de !== "compass").map((m: any) => m.texto || "").join("\n"));
     const extraRefs = refs ? `\n\nCÓDIGOS ANTIGOS citados pelo cliente (catálogo antigo): ${refs}. Use sempre o código CB e o nome atual. Se o nome que o cliente escreveu não bater com o produto do código (ex.: pediu "kit" e o código é da garrafa sozinha), pergunte com gentileza qual dos dois ele quer. Guarde o código CB em dados.codigo.` : "";
     const ps = promptSistema(cfg, o.nome, e.dados, e.turnos, !!e.resumoFeito);
