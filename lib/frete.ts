@@ -88,8 +88,12 @@ export function textoCotacaoSaoMiguel(f: FormFrete): string {
   const linhasVol = vols.map((v) => `${v.qtd || 1} vol ${v.c || "?"}x${v.l || "?"}x${v.a || "?"}${v.peso ? " " + v.peso.replace(".", ",") + "kg" : ""}`);
   const cepFmt = (c: string) => { const x = so(c); return x.length === 8 ? x.slice(0, 5) + "-" + x.slice(5) : c; };
   const endDest = d ? [`${d.endereco}${d.numero ? ", " + d.numero : ""}${d.complemento ? " - " + d.complemento : ""}`, d.bairro, `${d.cidade} ${d.uf}`.trim(), cepFmt(d.cep)].filter(Boolean) : [];
+  // 07/12: referência da cotação (nº do pedido do Bling ou nº interno CF-<id do formulário>) para a resposta voltar ligada a ela
+  const ped = so(f.pedido || "");
+  const ref = ped ? "Pedido " + ped : "Cotação CF-" + f.id;
   return [
     "*Compass Brindes Corporativos:*",
+    "✅Referência Compass: " + ref, "",
     "✅CNPJ / CPF Remetente , nome e endereço : ", r.nome, r.doc, r.end, r.cidade, r.cep, "",
     "✅CNPJ / CPF  Destinatário, nome e endereço: ", d ? so(d.doc) : "", d ? d.nome : "", ...endDest, "",
     "✅Informar quem será o tomador (pagador do frete) , se remetente ou destinatário : *" + f.tomador + "*", "",
