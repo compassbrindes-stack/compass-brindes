@@ -7,7 +7,7 @@ import { registrarUsoClaude } from "@/lib/claude-gasto";
 import { redis, redisGetJSON } from "@/lib/redis";
 import { enviarTexto, baixarMidia } from "@/lib/uazapi";
 import { registrarMensagem, historico } from "@/lib/conversas";
-import { lerFormFrete, salvarFormFrete, textoCotacaoSaoMiguel, completo, type FormFrete } from "@/lib/frete";
+import { lerFormFrete, salvarFormFrete, listarFormFrete, textoCotacaoSaoMiguel, completo, type FormFrete } from "@/lib/frete";
 
 export const NUM_SAO_MIGUEL = process.env.SAO_MIGUEL_WHATS || "554933616666";
 const CNPJ = "26123176000124";
@@ -16,6 +16,9 @@ const OPCAO = "Cotações";
 const FLUXO = "compass:sm:fluxo";
 const PESQ = "compass:sm:pesquisa"; // pesquisa de satisfação em andamento
 const FILA = "compass:sm:fila";
+const LIDA = "compass:sm:lida:"; // arquivo da São Miguel já lido (não lê de novo)
+const AVULSAS = "compass:sm:avulsas"; // cotações recebidas que não deu para ligar com segurança a um formulário
+const VARRE = "compass:sm:varredura";
 const LOTE = "compass:sm:lote"; // cotações separadas pela Compass para mandar juntas numa conversa só
 const LIMITE_ROBO_MS = 15 * 60 * 1000; // sem resposta do robô em 15 min → erro
 const LIMITE_ATENDENTE_MS = 4 * 60 * 60 * 1000; // aguardando atendente/valor até 4 h
@@ -259,6 +262,9 @@ export async function mensagemSaoMiguel(msg: any) {
     if (!fl) return proximo();
     return;
   }
+  // 09/12: arquivo (imagem/PDF) que chega com a conversa já aberta, fora do fluxo automático (ex.: a Compass já estava
+  // falando com a atendente), também é lido — antes só era lido no passo "enviado" do fluxo.
+  if (/image|document/i.test(tipo) && (!fl || fl.passo !== "enviado")) { await lerAvulsa(msg.messageid || msg.id).catch(() => {}); if (!fl) return; }
   if (!fl) return;
 
   // robô
@@ -305,6 +311,7 @@ export async function mensagemSaoMiguel(msg: any) {
 /** Lê a imagem da atendente e grava o valor na cotação certa do lote. Devolve o id do formulário respondido. */
 async function ligarImagem(fl: Fluxo, msgId: string): Promise<string | null> {
     const lido = await lerCotacao(msgId).catch(() => null);
+    if (msgId) await redis(["SET", LIDA + msgId, "1", "EX", 2592000]).catch(() => {});
     const ids = fl.lote && fl.lote.length ? fl.lote : [fl.formId];
     const pend: FormFrete[] = [];
     for (const id of ids) { const f = await lerFormFrete(id); if (f && f.auto?.status !== "respondida") pend.push(f); }
@@ -329,6 +336,66 @@ async function ligarImagem(fl: Fluxo, msgId: string): Promise<string | null> {
     const { destinatario, cidade, valorNF, ...valores } = lido || ({} as any);
     await salvarFormFrete({ ...alvo, auto: { ...(alvo.auto || {}), status: "respondida", em: new Date().toISOString(), protocolo: fl.protocolo, atendente: fl.atendente, msgId, ...valores, ...(incerto ? { obs: "conferir: imagem ligada pela ordem de chegada" } : {}) } });
     return alvo.id;
+}
+
+const semAc = (x: string) => String(x || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+const numBR = (x: any) => parseFloat(String(x ?? "").replace(/\./g, "").replace(",", "."));
+
+/** 09/12: lê um arquivo da São Miguel recebido fora do fluxo e liga à cotação pendente certa.
+ *  Só liga quando o destinatário/cidade/valor da NF batem com UM formulário (nunca liga no chute);
+ *  sem certeza, guarda em "avulsas" para a Compass ligar à mão. */
+export async function lerAvulsa(msgId: string): Promise<string | null> {
+  if (!msgId) return null;
+  const novo = await redis<string | null>(["SET", LIDA + msgId, "1", "NX", "EX", 2592000]).catch(() => "OK");
+  if (!novo) return null; // já lido
+  const lido = await lerCotacao(msgId).catch(() => null);
+  const guardar = async (motivo: string) => {
+    await redis(["LPUSH", AVULSAS, JSON.stringify({ msgId, em: new Date().toISOString(), motivo, ...(lido || {}) })]).catch(() => {});
+    await redis(["LTRIM", AVULSAS, 0, 49]).catch(() => {});
+    return null;
+  };
+  if (!lido || lido.valor == null) return guardar("não parece cotação ou não deu para ler o valor");
+  const limite = Date.now() - 20 * 86400000;
+  const pend = (await listarFormFrete(150).catch(() => [] as FormFrete[])).filter((f) =>
+    f.dest && f.status !== "cancelado" && f.auto?.status !== "respondida" && (f.status === "enviado" || f.auto) && (Date.parse(String(f.enviadoEm || f.criadoEm || "")) || 0) > limite);
+  const pontos = (f: FormFrete) => {
+    let p = 0;
+    const nome = semAc(f.dest?.nome || ""), dn = semAc(lido.destinatario || "");
+    if (dn && nome) p += Math.min(3, nome.split(/\W+/).filter((w) => w.length > 3 && dn.includes(w)).length) * 2;
+    const cid = semAc(f.dest?.cidade || ""), lc = semAc(lido.cidade || "");
+    if (cid && lc && (lc.includes(cid) || cid.includes(lc))) p += 3;
+    const nf = numBR(f.valorNF);
+    if (lido.valorNF && nf && Math.abs(lido.valorNF - nf) < 1) p += 4;
+    return p;
+  };
+  const ord = pend.map((f) => ({ f, p: pontos(f) })).sort((a, b) => b.p - a.p);
+  if (!ord.length || ord[0].p < 5 || (ord[1] && ord[1].p >= ord[0].p)) return guardar(ord.length ? "não deu para saber de qual cotação é" : "nenhuma cotação pendente");
+  const alvo = ord[0].f;
+  const { destinatario, cidade, valorNF, ...valores } = lido;
+  await salvarFormFrete({ ...alvo, status: "enviado", enviadoEm: alvo.enviadoEm || new Date().toISOString(), auto: { ...(alvo.auto || {}), status: "respondida", em: new Date().toISOString(), msgId, ...valores, obs: [valores.obs, "lida de arquivo recebido na conversa"].filter(Boolean).join(" · ") } as any });
+  return alvo.id;
+}
+
+/** Varre os arquivos recebidos da São Miguel nas últimas 48 h que ainda não foram lidos (webhook perdido). No máx. a cada 10 min. */
+async function varrerArquivos(): Promise<void> {
+  const ok = await redis<string | null>(["SET", VARRE, "1", "NX", "EX", 600]).catch(() => null);
+  if (!ok) return;
+  const fl = await redisGetJSON<Fluxo>(FLUXO).catch(() => null);
+  if (fl && fl.passo === "enviado") return; // o fluxo cuida
+  const msgs: any[] = await historico(NUM_SAO_MIGUEL, 40).catch(() => []);
+  for (const m of msgs) {
+    if (m.de !== "cliente" || !m.id) continue;
+    if ((Date.parse(m.em) || 0) < Date.now() - 48 * 3600000) continue;
+    if (!/image|document/i.test(String(m.tipo || "")) && !/\.(png|jpe?g|webp|pdf)$/i.test(String(m.texto || "").trim())) continue;
+    if (await redis<string | null>(["GET", LIDA + m.id]).catch(() => "1")) continue;
+    await lerAvulsa(m.id).catch(() => {});
+  }
+}
+
+/** Cotações lidas que não foram ligadas a nenhum formulário (para conferir à mão). */
+export async function avulsasSaoMiguel() {
+  const l = await redis<string[]>(["LRANGE", AVULSAS, 0, 19]).catch(() => [] as string[]);
+  return (l || []).map((x) => { try { return JSON.parse(x); } catch { return null; } }).filter(Boolean);
 }
 
 /** Imagens da São Miguel no histórico desde o início do fluxo que ainda não foram lidas (webhook perdido). */
@@ -391,7 +458,9 @@ async function lerCotacao(messageid: string): Promise<{ valor?: number; prazo?: 
     const j = JSON.parse(m[0]);
     const v = typeof j.valor === "number" ? j.valor : j.valor ? Number(String(j.valor).replace(/\./g, "").replace(",", ".")) : undefined;
     const vnf = typeof j.valorNF === "number" ? j.valorNF : j.valorNF ? Number(String(j.valorNF).replace(/\./g, "").replace(",", ".")) : undefined;
-    return { valor: isFinite(v as number) ? v : undefined, prazo: j.prazo || undefined, numero: j.numero ? String(j.numero) : undefined, obs: j.obs || undefined, destinatario: j.destinatario || undefined, cidade: j.cidade || undefined, valorNF: isFinite(vnf as number) ? vnf : undefined };
+    // 09/12: "9717" vinha como "97.17" (número lido como decimal)
+    const num = j.numero != null && j.numero !== "" ? String(j.numero).replace(/^(\d{1,3})[.,](\d{2,3})$/, "$1$2") : undefined;
+    return { valor: isFinite(v as number) ? v : undefined, prazo: j.prazo || undefined, numero: num, obs: j.obs || undefined, destinatario: j.destinatario || undefined, cidade: j.cidade || undefined, valorNF: isFinite(vnf as number) ? vnf : undefined };
   } catch {
     return null;
   }
@@ -401,7 +470,7 @@ export async function situacaoSaoMiguel() {
   const fl = await redisGetJSON<Fluxo>(FLUXO);
   const fila = await redis<string[]>(["LRANGE", FILA, 0, -1]);
   const lote = await redis<string[]>(["LRANGE", LOTE, 0, -1]);
-  return { emAndamento: fl, fila, lote };
+  return { emAndamento: fl, fila, lote, avulsas: await avulsasSaoMiguel() };
 }
 
 /** Chamado em qualquer movimento (webhook, painel): começa a fila quando a São Miguel abrir. */
@@ -409,4 +478,5 @@ export async function tickSaoMiguel() {
   const n = await redis<number>(["LLEN", FILA]).catch(() => 0);
   const fl = await redisGetJSON<Fluxo>(FLUXO).catch(() => null);
   if (n || fl) await proximo();
+  await varrerArquivos().catch(() => {});
 }
