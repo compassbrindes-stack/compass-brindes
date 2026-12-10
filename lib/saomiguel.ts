@@ -285,7 +285,12 @@ export async function mensagemSaoMiguel(msg: any) {
   if (opcoes.length && tem(opcoes, LOCAL)) { await mandar(tem(opcoes, LOCAL)!); return salvarFluxo({ ...fl, passo: "local" }); }
   if (opcoes.length && tem(opcoes, OPCAO)) { await mandar(tem(opcoes, OPCAO)!); return salvarFluxo({ ...fl, passo: "opcao" }); }
   const prot = /protocolo[^0-9]*(\d{8,})/i.exec(texto);
-  if (prot) { return salvarFluxo({ ...fl, protocolo: prot[1], passo: fl.passo === "enviado" ? "enviado" : "atendente" }); }
+  if (prot) {
+    // 10/12: o robô passou a ir direto do IRAI para "aguarde enquanto transfiro para um de nossos atendentes" (sem o menu Cotações).
+    // Em vez de esperar a atendente entrar, já deixa a cotação na conversa: ela lê assim que assumir.
+    if (fl.passo !== "enviado" && /transfiro para um de nossos atendentes|aguarde enquanto transfiro/i.test(texto)) return enviarCotacoes({ ...fl, protocolo: prot[1] }, fl.atendente || "atendente");
+    return salvarFluxo({ ...fl, protocolo: prot[1], passo: fl.passo === "enviado" ? "enviado" : "atendente" });
+  }
   const chat = /Chat iniciado com (.+?) em /i.exec(texto);
   if (chat && fl.passo !== "enviado") return enviarCotacoes(fl, chat[1].trim());
   // já falando com uma pessoa (conversa anterior ainda aberta): ela responde em texto livre, sem menu do robô
@@ -383,7 +388,9 @@ async function varrerArquivos(): Promise<void> {
   const fl = await redisGetJSON<Fluxo>(FLUXO).catch(() => null);
   if (fl && fl.passo === "enviado") return; // o fluxo cuida
   const msgs: any[] = await historico(NUM_SAO_MIGUEL, 40).catch(() => []);
+  const usados = new Set((await listarFormFrete(150).catch(() => [] as FormFrete[])).map((f) => f.auto?.msgId).filter(Boolean) as string[]);
   for (const m of msgs) {
+    if (usados.has(m.id)) continue; // já ligado a uma cotação pelo fluxo normal
     if (m.de !== "cliente" || !m.id) continue;
     if ((Date.parse(m.em) || 0) < Date.now() - 48 * 3600000) continue;
     if (!/image|document/i.test(String(m.tipo || "")) && !/\.(png|jpe?g|webp|pdf)$/i.test(String(m.texto || "").trim())) continue;
@@ -395,7 +402,13 @@ async function varrerArquivos(): Promise<void> {
 /** Cotações lidas que não foram ligadas a nenhum formulário (para conferir à mão). */
 export async function avulsasSaoMiguel() {
   const l = await redis<string[]>(["LRANGE", AVULSAS, 0, 19]).catch(() => [] as string[]);
-  return (l || []).map((x) => { try { return JSON.parse(x); } catch { return null; } }).filter(Boolean);
+  const itens = (l || []).map((x) => { try { return JSON.parse(x); } catch { return null; } }).filter(Boolean);
+  if (!itens.length) return itens;
+  // some da lista o que já está numa cotação respondida (mesma imagem ou mesmo nº de cotação)
+  const forms = await listarFormFrete(150).catch(() => [] as FormFrete[]);
+  const msgIds = new Set(forms.map((f) => f.auto?.msgId).filter(Boolean));
+  const nums = new Set(forms.filter((f) => f.auto?.status === "respondida").map((f) => String(f.auto?.numero || "").replace(/\D/g, "")).filter(Boolean));
+  return itens.filter((a: any) => !msgIds.has(a.msgId) && !(a.numero && nums.has(String(a.numero).replace(/\D/g, ""))));
 }
 
 /** Imagens da São Miguel no histórico desde o início do fluxo que ainda não foram lidas (webhook perdido). */
