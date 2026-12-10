@@ -79,13 +79,20 @@ export async function listarFormFrete(limite = 50): Promise<FormFrete[]> {
 }
 
 const so = (s: string) => String(s || "").replace(/\D/g, "");
+/** 10/12: medidas sempre em metros com vírgula (90 cm → 0,90; 1,2 m → 1,20). Até 4 é lido como metro; acima, como centímetro. */
+export function emMetros(x?: string): string {
+  const n = parseFloat(String(x ?? "").trim().replace(/\s*(cm|m)$/i, "").replace(",", "."));
+  if (!isFinite(n) || n <= 0) return "?";
+  return (n > 4 ? n / 100 : n).toFixed(2).replace(".", ",");
+}
+
 export function textoCotacaoSaoMiguel(f: FormFrete): string {
   if (f.origem === "painel" && f.texto) return f.texto.startsWith("*Compass") ? f.texto : "*Compass Brindes Corporativos:*\n" + f.texto;
   const d = f.dest;
   const r = REMETENTE;
   const vols = (f.volumes || []).filter((v) => v.c || v.l || v.a || v.peso);
   const nVol = vols.reduce((a, v) => a + (parseInt(v.qtd, 10) || 1), 0) || 1;
-  const linhasVol = vols.map((v) => `${v.qtd || 1} vol ${v.c || "?"}x${v.l || "?"}x${v.a || "?"}${v.peso ? " " + v.peso.replace(".", ",") + "kg" : ""}`);
+  const linhasVol = vols.map((v) => `${v.qtd || 1} vol ${emMetros(v.c)}x${emMetros(v.l)}x${emMetros(v.a)}${v.peso ? " " + v.peso.replace(".", ",") + "kg" : ""}`);
   const cepFmt = (c: string) => { const x = so(c); return x.length === 8 ? x.slice(0, 5) + "-" + x.slice(5) : c; };
   const endDest = d ? [`${d.endereco}${d.numero ? ", " + d.numero : ""}${d.complemento ? " - " + d.complemento : ""}`, d.bairro, `${d.cidade} ${d.uf}`.trim(), cepFmt(d.cep)].filter(Boolean) : [];
   // 07/12: referência da cotação (nº do pedido do Bling ou nº interno CF-<id do formulário>) para a resposta voltar ligada a ela
