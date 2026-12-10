@@ -10,6 +10,9 @@ const EMAIL_OK = (v: string) => /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(v.trim());
 
 const VAZIO = { nome: "", doc: "", email: "", cep: "", endereco: "", numero: "", complemento: "", bairro: "", cidade: "", uf: "", contato: "", telefone: "", obs: "" };
 
+// 10/12: medidas em metros com vírgula (93 → 0,93)
+const medM = (x?: string) => { const n = parseFloat(String(x ?? "").trim().replace(",", ".")); return !isFinite(n) || n <= 0 ? "?" : (n > 4 ? n / 100 : n).toFixed(2).replace(".", ","); };
+
 export default function FretePage({ params }: { params: { id: string } }) {
   const [dados, setDados] = useState<Dados | null>(null);
   const [erro, setErro] = useState<string | null>(null);
@@ -95,7 +98,7 @@ export default function FretePage({ params }: { params: { id: string } }) {
       <div className="fr-card">
         <div className="fr-top"><b>{dados.soDados ? "Compass Brindes · Seus dados para o orçamento" : "Compass Brindes · Dados para entrega"}</b><span>{dados.clienteNome ? `${dados.clienteNome}, preencha` : "Preencha"} {dados.soDados ? "teus dados e o endereço de entrega" : "os dados de quem vai receber"} · campos com * são obrigatórios</span></div>
         {(vols.length > 0 || dados.pesoTotal) && (
-          <div className="fr-enc">📦 {vols.map((v) => `${v.qtd || 1} vol ${v.c}×${v.l}×${v.a} cm`).join(" · ")}{dados.pesoTotal ? ` · ${dados.pesoTotal} kg` : ""}</div>
+          <div className="fr-enc">📦 {vols.map((v) => `${v.qtd || 1} vol ${medM(v.c)}×${medM(v.l)}×${medM(v.a)} m`).join(" · ")}{dados.pesoTotal ? ` · ${dados.pesoTotal} kg` : ""}</div>
         )}
         {ok ? (
           <div className="ok">
