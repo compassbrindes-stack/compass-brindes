@@ -113,14 +113,19 @@ const numJ = (v: unknown): number | undefined => {
 export async function lerComprovante(fileURL: string, mimetype: string): Promise<LidoComprovante | null> {
   const key = process.env.ANTHROPIC_API_KEY;
   if (!key || !fileURL) return null;
-  const arq = await fetch(fileURL, { cache: "no-store" });
+  let arq = await fetch(fileURL, { cache: "no-store" });
+  if (!arq.ok) { await new Promise((r) => setTimeout(r, 1500)); arq = await fetch(fileURL, { cache: "no-store" }); }
   if (!arq.ok) return null;
-  const b64 = Buffer.from(await arq.arrayBuffer()).toString("base64");
-  const ePdf = /pdf/i.test(mimetype);
+  const buf = Buffer.from(await arq.arrayBuffer());
+  const b64 = buf.toString("base64");
+  // 16/12: o tipo vem do próprio arquivo (o WhatsApp às vezes manda mimetype vazio ou errado)
+  const cab = buf.subarray(0, 12);
+  const ePdf = cab.toString("latin1").startsWith("%PDF") || (/pdf/i.test(mimetype) && !/^\x89PNG|^\xff\xd8/.test(cab.toString("latin1")));
+  const mediaImg = cab[0] === 0x89 && cab[1] === 0x50 ? "image/png" : cab.toString("latin1", 8, 12) === "WEBP" ? "image/webp" : cab[0] === 0x47 && cab[1] === 0x49 ? "image/gif" : "image/jpeg";
   const bloco = ePdf
     ? { type: "document", source: { type: "base64", media_type: "application/pdf", data: b64 } }
-    : { type: "image", source: { type: "base64", media_type: /png/i.test(mimetype) ? "image/png" : "image/jpeg", data: b64 } };
-  const res = await fetch("https://api.anthropic.com/v1/messages", {
+    : { type: "image", source: { type: "base64", media_type: mediaImg, data: b64 } };
+  const chamar = () => fetch("https://api.anthropic.com/v1/messages", {
     method: "POST",
     headers: { "x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json" },
     body: JSON.stringify({
@@ -141,7 +146,9 @@ export async function lerComprovante(fileURL: string, mimetype: string): Promise
       ],
     }),
   });
-  if (!res.ok) return null;
+  let res = await chamar();
+  if (!res.ok && (res.status >= 500 || res.status === 429)) { await new Promise((r) => setTimeout(r, 2500)); res = await chamar(); }
+  if (!res.ok) { await redis(["LPUSH", "compass:recibos:erros", JSON.stringify({ em: new Date().toISOString(), etapa: "leitura", status: res.status, corpo: (await res.text().catch(() => "")).slice(0, 300), mimetype, ePdf })]).then(() => redis(["LTRIM", "compass:recibos:erros", 0, 49])).catch(() => {}); return null; }
   const data = await res.json();
   await registrarUsoClaude(data?.model || process.env.ANTHROPIC_MODEL || "claude-haiku-4-5", data?.usage, "comprovantes");
   const txt = (data?.content || []).map((c: any) => c.text || "").join("");
@@ -150,7 +157,7 @@ export async function lerComprovante(fileURL: string, mimetype: string): Promise
   try {
     const j = JSON.parse(m[0]);
     return {
-      valor: typeof j.valor === "number" ? j.valor : j.valor ? Number(String(j.valor).replace(/\./g, "").replace(",", ".")) : undefined,
+      valor: typeof j.valor === "number" ? j.valor : numJ(j.valor),
       data: /^\d{4}-\d{2}-\d{2}$/.test(j.data || "") ? j.data : undefined,
       pagador: j.pagador || undefined,
       pagadorDoc: j.pagadorDoc || undefined,
@@ -242,13 +249,25 @@ export async function processarRecibo(m: MsgRecibo) {
     }
   }
 
+  // 16/12: respondeu "pago" (sem arquivo) depois da pergunta do robô → usa o último comprovante em dúvida desse grupo
+  if (!m.temMidia && palavraPagar && !lido) {
+    const pend = await redis<string | null>(["GET", `compass:recibos:duvida:${m.chat}`]).catch(() => null);
+    if (pend) {
+      try { const j = JSON.parse(pend); lido = j.lido || null; arquivo = { fileURL: j.arquivo || undefined, mimetype: j.mimetype || "" }; } catch { /* segue sem */ }
+      await redis(["DEL", `compass:recibos:duvida:${m.chat}`]).catch(() => {});
+    }
+  }
+
   // NF de entrada, CT-e, fatura ou boleto a pagar: guarda como documento (não é pagamento, não dá baixa)
   if (lido?.tipoDoc && ["nfe", "cte", "fatura", "boleto"].includes(lido.tipoDoc) && !palavraPagar) {
     return guardarDocumento(m, lido, arquivo.mimetype || "");
   }
 
   // comprovante de pagamento feito pela Compass → contas a pagar
-  const compassPagou = (lido?.pagadorDoc || "").replace(/\D/g, "") === CNPJ_COMPASS || /compass/i.test(lido?.pagador || "");
+  // 16/12: no comprovante do banco o pagador às vezes sai com a razão social (KATIESKA BALDIN NARVAEZ) ou o CNPJ mascarado (**.123.176/0001-**)
+  const docPag = (lido?.pagadorDoc || "").replace(/\D/g, "");
+  const compassPagou = docPag === CNPJ_COMPASS || (docPag.length >= 6 && CNPJ_COMPASS.includes(docPag)) || /123\.?176\/?0001/.test(lido?.pagadorDoc || "")
+    || /compass|katieska|baldin\s+narvaez|galhardo|guadagnin/i.test(lido?.pagador || "");
   const compassRecebeu = (lido?.favorecidoDoc || "").replace(/\D/g, "") === CNPJ_COMPASS || /compass/i.test(lido?.favorecido || "");
 
   // compra em fornecedor (ex.: pedidos XBZ "P7302075"): pelo número do pedido ou pelo valor
@@ -280,8 +299,9 @@ export async function processarRecibo(m: MsgRecibo) {
     // comprovante sem legenda útil
     if (lido && lido.valor && compassRecebeu) return processarRecebimentoSemPedido(m, lido, arquivo.fileURL || null);
     if (lido && lido.valor) {
+      await redis(["SET", `compass:recibos:duvida:${m.chat}`, JSON.stringify({ lido, arquivo: arquivo.fileURL || null, mimetype: arquivo.mimetype || "" }), "EX", 6 * 3600]).catch(() => {});
       return responderEGravar(m, { tipo: "duvida", comprovante: lido, arquivo: arquivo.fileURL || null, status: "pergunta" },
-        `⚠️ Li um comprovante de ${brl(lido.valor)}${lido.pagador ? ` (pagador: ${lido.pagador}` : ""}${lido.favorecido ? `${lido.pagador ? ", " : " ("}favorecido: ${lido.favorecido}` : ""}${lido.pagador || lido.favorecido ? ")" : ""}, mas não sei se foi a Compass que pagou ou recebeu. Responda com "pago …" (conta da Compass) ou com o número do pedido (recebimento de cliente).`);
+        `⚠️ Li um comprovante de ${brl(lido.valor)}${lido.pagador ? ` (pagador: ${lido.pagador}` : ""}${lido.favorecido ? `${lido.pagador ? ", " : " ("}favorecido: ${lido.favorecido}` : ""}${lido.pagador || lido.favorecido ? ")" : ""}, mas não sei se foi a Compass que pagou ou recebeu. Responda só "pago" (conta da Compass) ou com o número do pedido (recebimento de cliente).`);
     }
     if (m.temMidia) {
       return responderEGravar(m, { tipo: "ilegivel", arquivo: arquivo.fileURL || null, status: "pergunta" },
